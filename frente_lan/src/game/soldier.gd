@@ -24,16 +24,25 @@ var ammo := {}
 var cool := 0.0
 var reload_t := 0.0
 var body: Node3D
-var legs: Array[Node3D] = []
-var arms: Node3D
-var gun: Node3D
+var rig: Skeleton3D
+var anim: AnimationPlayer
+var gun: MeshInstance3D
+var socket: BoneAttachment3D
+var prev_key := "pistol"
+var stock := {} ## munición de reserva de las armas locas
+var ads := 0.0 ## 0 cadera .. 1 apuntando
+var slow_t := 0.0
+var vel_est := Vector3.ZERO
+var recoil := Vector2.ZERO ## retroceso que todavía se puede recuperar
+var _spine := []
+var _fall: Tween
 var shape: CollisionShape3D
 var tag: Label3D
 var _from := Vector3.ZERO
 var _to := Vector3.ZERO
 var _rot_to := Vector3.ZERO
 var _k := 1.0
-var _walk := 0.0
+var _step := 0.0
 var _last := Vector3.ZERO
 var _fired := false
 
@@ -76,58 +85,61 @@ func is_local_player() -> bool:
 func _build() -> void:
 	body = Node3D.new()
 	add_child(body)
-	var cloth := Look.surface(Color(0.33, 0.35, 0.27) if team == 0 else Color(0.45, 0.38, 0.27), 1.2, 0.95, 0.0, 0.3)
-	var vest := Look.mat(Color(0.16, 0.18, 0.15))
-	var tc := Look.mat(Look.team_color(team), 0.7)
-	var skin := Look.mat(Color(0.72, 0.53, 0.40))
-	var boot := Look.mat(Color(0.10, 0.09, 0.08))
-	Look.part(body, Look.box(Vector3(0.44, 0.58, 0.26)), cloth, Vector3(0, 1.14, 0))
-	Look.part(body, Look.box(Vector3(0.48, 0.42, 0.34)), vest, Vector3(0, 1.17, 0))
-	Look.part(body, Look.box(Vector3(0.34, 0.40, 0.16)), tc, Vector3(0, 1.18, 0.24)) # mochila con color de equipo
-	Look.part(body, Look.ball(0.135), skin, Vector3(0, 1.58, -0.01))
-	Look.part(body, Look.ball(0.175), vest, Vector3(0, 1.645, 0.015))
-	Look.part(body, Look.box(Vector3(0.26, 0.05, 0.05)), tc, Vector3(0, 1.64, -0.155))
-	for sx in [-1.0, 1.0]:
-		var hip := Node3D.new()
-		hip.position = Vector3(sx * 0.12, 0.88, 0)
-		body.add_child(hip)
-		Look.part(hip, Look.box(Vector3(0.18, 0.76, 0.2)), cloth, Vector3(0, -0.38, 0))
-		Look.part(hip, Look.box(Vector3(0.18, 0.14, 0.32)), boot, Vector3(0, -0.81, -0.04))
-		legs.append(hip)
-	arms = Node3D.new()
-	arms.position = Vector3(0, 1.38, 0)
-	body.add_child(arms)
-	Look.part(arms, Look.box(Vector3(0.13, 0.13, 0.5)), cloth, Vector3(0.24, -0.09, -0.2), Vector3(8, 12, 0))
-	Look.part(arms, Look.box(Vector3(0.13, 0.13, 0.56)), cloth, Vector3(-0.19, -0.1, -0.26), Vector3(8, -28, 0))
+	rig = Rig.skeleton()
+	rig.rotation.y = PI # el modelo mira a +Z
+	body.add_child(rig)
+	var m := Rig.skin_mesh(rig, "body.res", team)
+	m.visibility_range_end = 380.0
+	anim = AnimationPlayer.new()
+	rig.add_child(anim)
+	anim.root_node = NodePath("..")
+	anim.add_animation_library("", load(Rig.DIR + "anims.res"))
+	anim.playback_default_blend_time = 0.18
+	for b in ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2"]:
+		_spine.append(rig.find_bone(b))
+	socket = BoneAttachment3D.new()
+	rig.add_child(socket)
+	socket.bone_name = "Bip01 Spine2"
+	gun = MeshInstance3D.new()
+	socket.add_child(gun)
 	tag = Label3D.new()
 	tag.text = pname
 	tag.modulate = Look.team_color(team).lightened(0.35)
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	tag.pixel_size = 0.006
+	tag.pixel_size = 0.005
 	tag.outline_size = 8
-	tag.position.y = 2.1
+	tag.position.y = 2.05
+	tag.visibility_range_end = 70.0
 	add_child(tag)
 	_show_gun()
 
 func _show_gun() -> void:
-	if gun:
-		gun.queue_free()
-	gun = Look.weapon(wkey)
-	gun.position = Vector3(0.14, -0.03, -0.44)
-	arms.add_child(gun)
+	gun.mesh = GunModel.get_gun(wkey).mesh
+	var t := Rig.carry(wkey)
+	gun.transform = Rig._rest["Bip01 Spine2"].affine_inverse() * t
+	Rig.hold(rig, wkey, t)
 
 func set_weapon(k: String) -> void:
 	if k != wkey:
+		prev_key = wkey
 		wkey = k
 		reload_t = 0.0
-		cool = 0.25
+		cool = 0.35 + Catalog.WEAPONS[k].kg * 0.03
+		ads = 0.0
 		_show_gun()
+
+func muzzle() -> Vector3:
+	var inf: Vector2 = GunModel.get_gun(wkey).info.muzzle
+	return gun.global_transform * Vector3(0, inf.y, -inf.x)
 
 func spawn(p: Vector3, yaw: float) -> void:
 	alive = true
 	hp = Catalog.SOLDIER_HP
 	seat = 0
 	ammo.clear()
+	stock.clear()
+	slow_t = 0.0
+	recoil = Vector2.ZERO
 	reload_t = 0.0
 	position = p
 	_from = p
@@ -136,6 +148,9 @@ func spawn(p: Vector3, yaw: float) -> void:
 	velocity = Vector3.ZERO
 	ctl.yaw = yaw
 	ctl.pitch = 0.0
+	if _fall:
+		_fall.kill()
+	body.position = Vector3.ZERO
 	body.rotation = Vector3(0, yaw, 0)
 	refresh()
 	if brain:
@@ -145,14 +160,23 @@ func die() -> void:
 	alive = false
 	hp = 0
 	refresh()
+	# caída: cede el peso, gira y queda en el suelo
+	anim.play("idle")
+	anim.pause()
+	if _fall:
+		_fall.kill()
+	var back := -1.0 if randf() < 0.5 else 1.0
+	_fall = create_tween().set_parallel()
+	_fall.tween_property(body, "rotation:x", back * PI / 2.0 * 0.97, 0.75).set_ease(Tween.EASE_IN).set_trans(Tween.TRANS_QUAD)
+	_fall.tween_property(body, "rotation:z", randf_range(-0.35, 0.35), 0.75)
+	_fall.tween_property(body, "position:y", 0.16, 0.75)
+	_bend(0.5 * back, 0.0)
 
 func refresh() -> void:
 	var riding: bool = seat != 0 and not Catalog.VEHICLES[world.vehicles[seat].type].remote
 	visible = not riding
 	shape.disabled = riding or not alive
 	tag.visible = alive and not is_local_player() and team == world.my_team()
-	body.rotation.x = 0.0 if alive else -PI / 2.0
-	body.position.y = 0.0 if alive else 0.25
 
 func push_state(p: Vector3, rot: Vector3) -> void:
 	_from = position
@@ -180,13 +204,15 @@ func step_mine(dt: float) -> void:
 		return
 	if seat == 0:
 		var dir := Basis(Vector3.UP, ctl.yaw) * Vector3(ctl.move.x, 0, -ctl.move.y)
-		var sp := SPEED * (0.55 if ctl.aim else 1.0)
+		slow_t = maxf(0.0, slow_t - dt)
+		var sp: float = SPEED * (0.5 if ctl.aim else 1.0) * (0.4 if slow_t > 0.0 else 1.0) * (1.0 - Catalog.WEAPONS[wkey].kg * 0.022)
 		velocity.x = move_toward(velocity.x, dir.x * sp, dt * 45)
 		velocity.z = move_toward(velocity.z, dir.z * sp, dt * 45)
 		if is_on_floor():
 			velocity.y = 5.4 if ctl.jump else -0.5
 		else:
 			velocity.y -= 15.0 * dt
+		velocity += world.pull_at(position + Vector3.UP) * dt
 		move_and_slide()
 		var b: Rect2 = world.layout.bounds
 		position.x = clampf(position.x, b.position.x + 1, b.end.x - 1)
@@ -212,42 +238,111 @@ func ammo_left() -> int:
 	var k := current_weapon()
 	return ammo.get(k, Catalog.WEAPONS[k].mag)
 
+## Munición fuera del cargador; -1 = sin límite.
+func spare() -> int:
+	var w: Dictionary = Catalog.WEAPONS[current_weapon()]
+	return stock.get(current_weapon(), w.reserve - w.mag) if w.has("reserve") else -1
+
 func reload() -> void:
 	var w: Dictionary = Catalog.WEAPONS[current_weapon()]
-	if reload_t <= 0.0 and ammo_left() < w.mag:
-		reload_t = w.reload
+	if reload_t <= 0.0 and ammo_left() < w.mag and spare() != 0:
+		reload_t = w.reload_empty if ammo_left() == 0 and w.has("reload_empty") else w.reload
+		world.fx.sound("reload", position + Vector3.UP * 1.3, -8.0)
 
 func _weapons(dt: float) -> void:
 	cool -= dt
+	var adt: float = 0.14 + Catalog.WEAPONS[current_weapon()].kg * 0.028
+	ads = move_toward(ads, 1.0 if ctl.aim and reload_t <= 0.0 else 0.0, dt / adt)
+	# el tirador recupera parte del retroceso al soltar el gatillo
+	if not ctl.fire and recoil.length() > 0.0001:
+		var back := recoil * minf(1.0, dt * 7.0)
+		ctl.pitch -= back.y * 0.75
+		ctl.yaw -= back.x * 0.75
+		recoil -= back
 	var k := current_weapon()
 	var w: Dictionary = Catalog.WEAPONS[k]
 	if reload_t > 0.0:
 		reload_t -= dt
 		if reload_t <= 0.0:
-			ammo[k] = w.mag
+			var sp := spare()
+			var left := ammo_left()
+			ammo[k] = Ballistics.refill(w, left, sp)
+			if sp >= 0:
+				stock[k] = sp - (ammo[k] - left)
 		return
 	var pull: bool = ctl.fire and (w.auto or not _fired or bot)
 	_fired = ctl.fire
 	if not pull or cool > 0.0:
 		return
 	if ammo_left() <= 0:
+		if reload_t <= 0.0 and spare() == 0:
+			cool = 0.5
+			world.fx.sound("empty", eye(), -6.0)
+			if bot:
+				set_weapon("rifle")
 		reload()
 		return
 	cool = 1.0 / w.rof
 	ammo[k] = ammo_left() - 1
 	world.fire(self, k)
+	if seat == 0:
+		kick(w)
 	if ammo[k] <= 0:
 		reload()
 
+## Retroceso: sube siempre, deriva a un lado; apuntar y estar quieto lo reduce.
+func kick(w: Dictionary) -> void:
+	var k := 1.0 - 0.35 * ads
+	var d := Vector2(randf_range(-1, 1) * w.recoil[1], w.recoil[0] * randf_range(0.85, 1.15)) * k * PI / 180.0
+	ctl.pitch = clampf(ctl.pitch + d.y, -1.4, 1.4)
+	ctl.yaw += d.x
+	recoil += d
+
+func spread() -> float:
+	var w: Dictionary = Catalog.WEAPONS[current_weapon()]
+	if seat != 0:
+		return w.spread
+	var mv := 1.0 + clampf(Vector2(velocity.x, velocity.z).length() / SPEED, 0, 1) * 0.7 + (0.0 if is_on_floor() else 1.2)
+	return lerpf(w.spread * mv, w.ads * (1.0 + (mv - 1.0) * 0.5), ads)
+
+func _bend(p: float, y: float) -> void:
+	for i in _spine:
+		var rest: Basis = rig.get_bone_rest(i).basis
+		var g: Basis = Rig._rest[rig.get_bone_name(i)].basis
+		var q := Quaternion((g.inverse() * Vector3.RIGHT).normalized(), -p / 3.0) * Quaternion((g.inverse() * Vector3.UP).normalized(), y / 3.0)
+		rig.set_bone_pose_rotation(i, rest.get_rotation_quaternion() * q)
+
 func _process(dt: float) -> void:
-	if not visible:
+	var d := position - _last
+	_last = position
+	if d.length() < 3.0:
+		vel_est = vel_est.lerp(d / maxf(dt, 0.001), minf(1.0, dt * 10.0))
+	if not visible or not alive:
 		return
-	if alive:
-		body.rotation.y = ctl.yaw
-		arms.rotation.x = ctl.pitch
-	var v := (position - _last).length() / maxf(dt, 0.001)
-	_last = _last.lerp(position, 1.0) if v < 40 else position
-	_walk += v * dt * 2.6
-	var sw := sin(_walk) * clampf(v / 5.0, 0.0, 1.0) * 0.7 if alive else 0.0
-	legs[0].rotation.x = sw
-	legs[1].rotation.x = -sw
+	body.rotation.y = ctl.yaw
+	if is_local_player() and seat == 0:
+		_footsteps(dt)
+		return # en primera persona no se ve el cuerpo propio
+	var flat := Basis(Vector3.UP, -ctl.yaw) * Vector3(vel_est.x, 0, vel_est.z)
+	var v := flat.length()
+	var leg := 0.0
+	var dir := 1.0
+	if v > 0.5: # las piernas giran hacia donde camina; el torso sigue apuntando
+		leg = atan2(-flat.x, -flat.z)
+		if absf(leg) > 1.75:
+			leg = wrapf(leg + PI, -PI, PI)
+			dir = -1.0
+	leg = clampf(leg, -1.0, 1.0)
+	rig.rotation.y = lerp_angle(rig.rotation.y, PI + leg, minf(1.0, dt * 10))
+	_bend(ctl.pitch, -wrapf(rig.rotation.y - PI, -PI, PI))
+	var a := "idle" if v < 0.5 else ("walk" if v < 2.6 else "run")
+	anim.play(a)
+	anim.speed_scale = 1.0 if a == "idle" else dir * clampf(v / (1.45 if a == "walk" else 4.0), 0.5, 1.8)
+	_footsteps(dt)
+
+func _footsteps(dt: float) -> void:
+	_step += Vector2(vel_est.x, vel_est.z).length() * dt
+	if _step > 2.3:
+		_step = 0.0
+		if position.y < 0.3 and world.fx.cam and world.fx.cam.global_position.distance_to(position) < 25.0:
+			world.fx.sound("step", position, -14.0 if is_local_player() else -5.0)

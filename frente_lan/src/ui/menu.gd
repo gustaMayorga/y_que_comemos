@@ -40,6 +40,7 @@ func _ready() -> void:
 	_play.custom_minimum_size.y = 76
 	_play.pressed.connect(_on_play)
 	_box.add_child(_play)
+	_label("v%s · Soldado: Microsoft Rocketbox (MIT) · Texturas y cielos: Poly Haven (CC0) · Motor: Godot" % ProjectSettings.get_setting("application/config/version"), 13, Color(0.5, 0.55, 0.6))
 	Net.phase_changed.connect(func(_p): refresh())
 	Net.lobby_changed.connect(refresh)
 	refresh()

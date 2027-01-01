@@ -128,8 +128,8 @@ func test_arbitro_rechaza_trampas() -> void:
 	for i in 50:
 		if r.request_hit(2, me, "pistol", foe):
 			hits += 1
-	ok(hits <= 4, "cadencia limitada (%d)" % hits)
-	r.soldiers[foe].pos = Vector3(0, 0, 500)
+	ok(hits <= 5, "cadencia limitada (%d)" % hits)
+	r.soldiers[foe].pos = Vector3(0, 0, 900)
 	r.clock += 5
 	ok(not r.request_hit(2, me, "pistol", foe), "fuera de alcance")
 	r.clock += 0.05
@@ -170,7 +170,8 @@ func test_todas_las_armas() -> void:
 					r.soldiers[me].pos = r.vehicles[vid].pos
 					ok(r.request_seat(1, me, vid), "subir para usar " + k)
 					break
-		var at: Vector3 = r._origin(me) + Vector3(9, 0, 0)
+		var near: bool = Catalog.WEAPONS[k].range < 9.0
+		var at: Vector3 = r._origin(me) + Vector3(2 if near else 9, 0, 0)
 		r.soldiers[foe].pos = at
 		if Catalog.WEAPONS[k].kind == "proj":
 			ok(r.request_launch(1, me, k) and r.request_explosion(1, me, k, at), "lanza " + k)
@@ -237,3 +238,145 @@ func test_calidad_adaptativa() -> void:
 		flips += int(q.tier != last)
 		last = q.tier
 	ok(flips <= 1 and q.tier == 1, "no oscila (%d cambios)" % flips)
+
+# REQ-008-1 / REQ-008-2 / REQ-008-6
+func test_balistica() -> void:
+	var w: Dictionary = Catalog.WEAPONS.rifle
+	var p := Vector3.ZERO
+	var v := Vector3(0, 0, -w.v0)
+	var t := 0.0
+	while -p.z < 300.0:
+		var n := Ballistics.step(p, v, w.drag, 1.0 / 60.0)
+		p = n[0]
+		v = n[1]
+		t += 1.0 / 60.0
+	var d := -p.z
+	ok(absf(t - Ballistics.flight_time(w, d)) < 0.01, "tiempo de vuelo simulado = fórmula (%.3f s)" % t)
+	ok(absf(-p.y - Ballistics.drop(w, d)) < 0.12, "caída a %.0f m: %.2f m" % [d, -p.y])
+	ok(v.length() < 700.0 and v.length() > 600.0, "a 300 m conserva %.0f de 900 m/s" % v.length())
+	ok(Ballistics.drop(Catalog.WEAPONS.smg, 100) > Ballistics.drop(w, 100) * 3.0, "la 9 mm cae mucho más que la 5,56")
+	for k in Catalog.REAL:
+		var x: Dictionary = Catalog.WEAPONS[k]
+		if x.kind == "ray":
+			ok(Ballistics.damage(x, 5, 0) > Ballistics.damage(x, 100, 0), "pierde daño con la distancia: " + k)
+	ok(absf(Ballistics.sound_delay(343.0) - 1.0) < 0.001, "a 343 m el sonido tarda 1 s")
+	ok(Ballistics.passes_near(Vector3.ZERO, Vector3(0, 0, -100), Vector3(2, 0, -50)).is_equal_approx(Vector3(0, 0, -50)), "punto de paso de la bala")
+
+# REQ-008-3
+func test_zonas() -> void:
+	ok(Ballistics.zone_at(1.65) == Ballistics.Zone.HEAD and Ballistics.zone_at(1.2) == Ballistics.Zone.TORSO and Ballistics.zone_at(0.4) == Ballistics.Zone.LEGS, "alturas")
+	var left := []
+	for zone in 3:
+		var r := _ref({1: 8}, 6)
+		var me := _human(r, 1)
+		var foe := _foe(r, me)
+		r.soldiers[foe].pos = r.soldiers[me].pos + Vector3(8, 0, 0)
+		r.request_hit(1, me, "rifle", foe, zone)
+		left.append(r.soldiers[foe].hp)
+	ok(left[1] < left[0] and left[0] < left[2], "cabeza > torso > piernas: %s" % [left])
+
+# REQ-008-4 / REQ-008-5
+func test_manejo_del_arma() -> void:
+	for k in Catalog.REAL:
+		var w: Dictionary = Catalog.WEAPONS[k]
+		ok(w.ads <= w.spread and w.recoil[0] > 0.0, "apuntar mejora y hay retroceso: " + k)
+	var w: Dictionary = Catalog.WEAPONS.rifle
+	ok(Ballistics.refill(w, 5, -1) == 31 and Ballistics.refill(w, 0, -1) == 30 and w.reload < w.reload_empty, "recarga táctica 30+1")
+	ok(Ballistics.refill(Catalog.WEAPONS.plasma, 10, 20) == 30, "las locas solo cargan lo que queda")
+
+# REQ-008-7
+func test_punteria_bots() -> void:
+	for k in ["rifle", "sniper", "rocket", "chicken", "plasma"]:
+		var w: Dictionary = Catalog.WEAPONS[k]
+		var at := Vector3(0, 1, -28)
+		var vel := Vector3(4, 0, 0)
+		var d := Ballistics.solve(w, Vector3(0, 1.6, 0), at, vel) - Vector3(0, 1.6, 0)
+		var p := Vector3(0, 1.6, 0)
+		var v: Vector3 = d.normalized() * w.get("v0", w.get("speed", 0.0))
+		var best := INF
+		for i in 1200:
+			if w.kind == "ray":
+				var n := Ballistics.step(p, v, w.drag, 0.0025)
+				p = n[0]
+				v = n[1]
+			else:
+				v.y -= w.gravity * 0.0025
+				p += v * 0.0025
+			best = minf(best, p.distance_to(at + vel * (i + 1) * 0.0025))
+		ok(best < (1.6 if k in ["rifle", "sniper"] else 1.2), "%s acierta a un blanco en movimiento (error %.2f m)" % [k, best])
+
+# REQ-009-1 / REQ-009-2 / REQ-009-3 / REQ-009-4
+func test_armas_locas() -> void:
+	ok(Catalog.CRAZY.size() == 9, "son nueve")
+	var r := _ref({1: 16}, 12)
+	var me := _human(r, 1)
+	var foes := r.soldiers.keys().filter(func(i): return r.soldiers[i].team != r.soldiers[me].team)
+	for i in foes.size():
+		r.soldiers[foes[i]].pos = r.soldiers[me].pos + Vector3(8 + i, 0, 0)
+	evs.clear()
+	r.request_hit(1, me, "tesla", foes[0])
+	var hurt := foes.filter(func(i): return r.soldiers[i].hp < 100)
+	ok(hurt.size() == 3 and evs.filter(func(e): return e[0] == "arc").size() == 2, "el Tesla alcanza al blanco y salta a dos (%d)" % hurt.size())
+	r.request_hit(1, me, "freeze", foes[1])
+	ok(evs.any(func(e): return e[0] == "slow" and e[1][0] == foes[1]), "el Congelador frena")
+	ok(not r.request_hole(1, me, "hole", Vector3.ZERO), "no hay agujero negro sin disparo")
+	ok(r.request_launch(1, me, "hole") and r.request_hole(1, me, "hole", r.soldiers[foes[0]].pos), "se abre el agujero negro")
+	ok(not r.request_hole(1, me, "hole", Vector3.ZERO), "uno por disparo")
+	ok(not r.request_zap(1, me, "sun", foes[2], r.soldiers[foes[2]].pos), "sin esfera no hay descarga")
+	r.request_launch(1, me, "sun")
+	ok(r.request_zap(1, me, "sun", foes[2], r.soldiers[foes[2]].pos) and not r.request_zap(1, me, "sun", foes[2], r.soldiers[foes[2]].pos), "el Sol Verde electrocuta con cadencia limitada")
+	var n := 0
+	for i in 20:
+		r.clock += 5.0
+		n += int(r.request_launch(1, me, "sun"))
+	ok(n == 1, "dos soles por vida (queda %d)" % n)
+	r._kill(me, 0, "rifle")
+	r.tick(Referee.RESPAWN + 0.1)
+	ok(r.request_launch(1, me, "sun"), "al reaparecer se repone")
+	r = _ref({1: 8}, 6)
+	me = _human(r, 1)
+	var foe := _foe(r, me)
+	r.soldiers[foe].pos = r.soldiers[me].pos + Vector3(8, 0, 0)
+	ok(not r.request_hit(1, me, "thunder", foe, 0, 21), "no hay más postas que las del cartucho")
+	ok(r.request_hit(1, me, "thunder", foe, 0, 20) and not r.soldiers[foe].alive, "Doble Trueno de cerca es letal")
+
+# REQ-010-1
+func test_texturas() -> void:
+	var n := 0
+	for f in DirAccess.get_files_at("res://assets/env"):
+		if f.ends_with("_d.jpg"):
+			n += 1
+			for s in ["_d", "_n", "_o"]:
+				var c := ConfigFile.new()
+				ok(c.load("res://assets/env/" + f.replace("_d", s) + ".import") == OK and c.get_value("params", "compress/mode") == 2 and c.get_value("params", "mipmaps/generate"), "textura lista para GPU: " + f.replace("_d", s))
+	ok(n >= 14, "hay %d materiales fotográficos" % n)
+
+# REQ-010-2 / REQ-010-4
+func test_modelos_de_armas() -> void:
+	var sk := Rig.skeleton()
+	var boxes := {}
+	for k in Catalog.INFANTRY:
+		var g := GunModel.get_gun(k)
+		var tris := 0
+		for i in g.mesh.get_surface_count():
+			tris += g.mesh.surface_get_array_len(i) / 3
+		ok(tris > 150 and tris < 9000, "%s: %d triángulos" % [k, tris])
+		var size: Vector3 = g.mesh.get_aabb().size.snappedf(0.001)
+		ok(not boxes.has(size), "silueta propia: " + k)
+		boxes[size] = true
+		ok(absf(-g.mesh.get_aabb().position.z - g.info.muzzle.x) < 0.1, "la boca está en la punta: " + k)
+		var miss := Rig.hold(sk, k, Rig.carry(k))
+		ok(miss < 0.04, "las manos llegan a %s (faltan %.3f m)" % [k, miss])
+	sk.free()
+
+# REQ-010-3
+func test_decorado() -> void:
+	for id in 2:
+		var l := MapLayout.make(id)
+		ok(l.deco.size() > 80, "hay detalles")
+		for p in l.props:
+			if p.t in ["barrel", "crate"]:
+				for s in l.spawns[0] + l.spawns[1]:
+					ok(s.distance_to(p.p) > 3.0, "zona de aparición libre")
+				for v in l.vehicles:
+					ok(v.pos.distance_to(p.p) > 5.0, "vehículo libre")

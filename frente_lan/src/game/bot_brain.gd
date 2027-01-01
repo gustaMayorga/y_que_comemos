@@ -33,7 +33,7 @@ func reset() -> void:
 	_last = s.position
 	_ride_cd = randf_range(0.0, 8.0)
 	_ride_want = 0
-	s.set_weapon(["rifle", "rifle", "smg", "smg", "shotgun", "sniper", "rocket"].pick_random())
+	s.set_weapon(Catalog.CRAZY.pick_random() if randf() < 0.3 else ["rifle", "rifle", "rifle", "smg", "smg", "lmg", "shotgun", "sniper", "pistol", "rocket"].pick_random())
 
 func think(dt: float) -> void:
 	_repath -= dt
@@ -113,6 +113,7 @@ func _foot(w, t: Node3D, dt: float) -> void:
 	var c := s.ctl
 	c.fire = false
 	c.jump = false
+	c.aim = false
 	if prefer != "" and _ride_want == 0:
 		_ride_want = w.free_vehicle_near(s, 400.0, prefer)
 	elif prefer == "" and _ride_cd <= 0.0 and not sees:
@@ -134,14 +135,20 @@ func _foot(w, t: Node3D, dt: float) -> void:
 	var wp: Dictionary = Catalog.WEAPONS[s.wkey]
 	if t and sees:
 		var dist := s.position.distance_to(t.position)
-		var lead := Vector3.ZERO
-		var off := _aim(s.eye(), _center(t) + lead, dt, 3.0 + skill * 4.0)
-		c.fire = off < 0.12 and dist < wp.range and (s.wkey != "rocket" or dist > 9.0)
-		if dist < wp.range * 0.5:
+		var off := _aim(s.eye(), Ballistics.solve(wp, s.eye(), _center(t), _velocity(t)), dt, 3.0 + skill * 4.0)
+		var far := minf(wp.range, {"shotgun": 30.0, "thunder": 22.0, "smg": 70.0, "pistol": 50.0, "chicken": 32.0, "hole": 45.0}.get(s.wkey, 130.0))
+		c.aim = dist > 25.0 and wp.kind == "ray"
+		c.fire = off < 0.12 and dist < far and (not wp.has("radius") or wp.radius < 3.0 or dist > wp.radius + 4.0)
+		if c.fire and wp.auto and dist > 35.0 and wp.kind == "ray": # ráfagas cortas a distancia
+			c.fire = fmod(Time.get_ticks_msec() * 0.001 + s.id, 0.9) < 0.45
+		if dist < far * 0.5 and wp.kind != "melee":
 			dir = Basis(Vector3.UP, s.ctl.yaw) * Vector3(_strafe, 0, 0.0)
 	elif dir != Vector3.ZERO:
 		_aim(s.eye(), s.eye() + dir * 10.0, dt)
 	_steer_foot(dir)
+
+func _velocity(t: Node3D) -> Vector3:
+	return t.vel_est if t is Soldier else (t.velocity if t.mine else -t.basis.z * t.speed)
 
 func _steer_foot(dir: Vector3) -> void:
 	var l := Basis(Vector3.UP, -s.ctl.yaw) * dir
@@ -162,14 +169,14 @@ func _drive(w, v: Vehicle, t: Node3D, dt: float) -> void:
 				var dy := wrapf(atan2(-dir.x, -dir.z) - v.yaw, -PI, PI)
 				c.move = Vector2(clampf(-dy * 2.0, -1, 1), 0.25 if absf(dy) > 0.9 else (0.8 if _stuck < 0.8 else -0.7))
 			if t and sees:
-				aim_off = _aim(v.position + Vector3.UP * 1.9, _center(t), dt, 3.0)
+				aim_off = _aim(v.position + Vector3.UP * 1.9, Ballistics.solve(Catalog.WEAPONS[s.current_weapon()], v.position + Vector3.UP * 1.9, _center(t), _velocity(t)), dt, 3.0)
 				s.vslot = 1 if v.type == "tank" and flat < 18.0 else 0
 			c.fire = aim_off < 0.1 and absf(wrapf(v.turret_yaw - c.yaw, -PI, PI)) < 0.08
 		"hover":
 			var h := 9.0 if v.type == "drone" else 24.0
 			c.lift = clampf((h - v.position.y) * 0.3, -1, 1)
 			if t:
-				aim_off = _aim(v.muzzle(), _center(t), dt, 2.5)
+				aim_off = _aim(v.muzzle(), Ballistics.solve(Catalog.WEAPONS[s.current_weapon()], v.muzzle(), _center(t), _velocity(t)), dt, 2.5)
 				c.move = Vector2(_strafe * 0.4, clampf((flat - 38.0) / 15.0, -0.6, 0.9)) if v.position.y > h * 0.5 else Vector2.ZERO
 				s.vslot = 0 if flat < 60.0 else 1
 			c.fire = sees and aim_off < 0.1

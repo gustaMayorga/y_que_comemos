@@ -302,7 +302,7 @@ func _ask(what: String, args: Array) -> void:
 	_serve(multiplayer.get_remote_sender_id(), what, args)
 
 const SIGNATURES := {
-	"hit": [TYPE_INT, TYPE_STRING, TYPE_INT], "boom": [TYPE_INT, TYPE_STRING, TYPE_VECTOR3],
+	"hit": [TYPE_INT, TYPE_STRING, TYPE_INT, TYPE_INT, TYPE_INT], "zap": [TYPE_INT, TYPE_STRING, TYPE_INT, TYPE_VECTOR3], "hole": [TYPE_INT, TYPE_STRING, TYPE_VECTOR3], "boom": [TYPE_INT, TYPE_STRING, TYPE_VECTOR3],
 	"launch": [TYPE_INT, TYPE_STRING, TYPE_VECTOR3, TYPE_VECTOR3], "seat": [TYPE_INT, TYPE_INT], "crash": [TYPE_INT],
 }
 
@@ -314,7 +314,9 @@ func _serve(from: int, what: String, a: Array) -> void:
 		if typeof(a[i]) != sig[i]:
 			return
 	match what:
-		"hit": ref.request_hit(from, a[0], a[1], a[2])
+		"hit": ref.request_hit(from, a[0], a[1], a[2], a[3], a[4])
+		"zap": ref.request_zap(from, a[0], a[1], a[2], a[3])
+		"hole": ref.request_hole(from, a[0], a[1], a[2])
 		"boom": ref.request_explosion(from, a[0], a[1], a[2])
 		"seat": ref.request_seat(from, a[0], a[1])
 		"crash": ref.request_crash(from, a[0])

@@ -51,7 +51,18 @@ func _run() -> void:
 	var w0: String = me.wkey
 	touch(2, hud._buttons.weapon[0], true)
 	touch(2, hud._buttons.weapon[0], false)
-	ok(me.wkey != w0, "cambia de arma")
+	ok(me.wkey != w0, "vuelve al arma anterior")
+	touch(2, hud._buttons.arsenal[0], true) # REQ-009-5
+	touch(2, hud._buttons.arsenal[0], false)
+	ok(hud.panel, "abre el arsenal")
+	touch(2, hud.cells().plasma.get_center(), true)
+	touch(2, hud.cells().plasma.get_center(), false)
+	ok(me.wkey == "plasma" and not hud.panel, "elige un arma loca")
+	await create_timer(1.0).timeout
+	touch(1, hud._buttons.fire[0], true)
+	await create_timer(0.5).timeout
+	touch(1, hud._buttons.fire[0], false)
+	ok(me.ammo_left() < 50, "y la dispara")
 	# subir a un vehículo cercano con el botón contextual
 	var v = hud.world.vehicles.values().filter(func(x): return x.type == "heli" and x.position.z < 0)[0]
 	if me.team == 1:

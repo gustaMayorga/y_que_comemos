@@ -25,6 +25,7 @@ var vehicles := {} ## id -> {type, hp, alive, driver, owner, pos, yaw, home, hom
 var budgets := {}  ## peer -> bots que puede simular
 var states := {}   ## id -> último estado crudo (para retransmitir)
 var _seen := {}    ## id -> tiempo del último estado aceptado
+var _used := {}    ## "tirador:arma" -> disparos en esta vida (armas con reserva)
 var _rate := {}    ## "tirador:arma" -> {tokens, t}
 var _spawn_i := [0, 0]
 var clock := 0.0
@@ -41,6 +42,7 @@ func start_match(p_map: int) -> void:
 	states.clear()
 	_seen.clear()
 	_rate.clear()
+	_used.clear()
 	vehicles.clear()
 	var vid := Catalog.VEHICLE_ID_BASE
 	for v in layout.vehicles:
@@ -162,6 +164,8 @@ func _place(id: int) -> void:
 	s.merge({"pos": pts[_spawn_i[s.team]], "yaw": PI if s.team == 0 else 0.0, "hp": Catalog.SOLDIER_HP, "alive": true, "seat": 0}, true)
 	states.erase(id)
 	_seen[id] = clock
+	for k in Catalog.CRAZY:
+		_used.erase("%d:%s" % [id, k])
 
 # --- Reloj ------------------------------------------------------------------
 
@@ -222,32 +226,90 @@ func _origin(src: int) -> Vector3:
 	return vehicles[s.seat].pos if s.seat != 0 else s.pos
 
 ## Cubeta de fichas por tirador y arma: tolera ráfagas por lag pero no cadencia imposible.
-func _rate_ok(src: int, weapon: String) -> bool:
+func _rate_ok(src: int, weapon: String, n := 1) -> bool:
 	var w: Dictionary = Catalog.WEAPONS[weapon]
-	var per_s: float = w.rof * w.pellets * 1.15
-	var cap: float = maxf(w.pellets * 2.0, per_s * 0.6)
+	var units: int = w.pellets * w.get("pierce", 1) # impactos posibles por disparo
+	var per_s: float = w.rof * units * 1.15
+	var cap: float = maxf(units * 2.0, per_s * 0.6)
 	var k := "%d:%s" % [src, weapon]
 	var r: Dictionary = _rate.get(k, {"tokens": cap, "t": clock})
 	r.tokens = minf(cap, r.tokens + (clock - r.t) * per_s)
 	r.t = clock
-	var ok: bool = r.tokens >= 1.0
+	var ok: bool = r.tokens >= n
+	if ok and w.has("reserve"):
+		var used: float = _used.get(k, 0.0) + float(n) / (units if w.kind == "ray" else 1)
+		ok = used <= w.reserve + 0.01
+		if ok:
+			_used[k] = used
 	if ok:
-		r.tokens -= 1.0
+		r.tokens -= n
 	_rate[k] = r
 	return ok
 
-func request_hit(peer: int, src: int, weapon: String, target: int) -> bool:
-	if not _can_fire(peer, src, weapon) or Catalog.WEAPONS[weapon].kind != "ray":
+func request_hit(peer: int, src: int, weapon: String, target: int, zone := 0, count := 1) -> bool:
+	if not _can_fire(peer, src, weapon) or Catalog.WEAPONS[weapon].kind == "proj":
+		return false
+	var w: Dictionary = Catalog.WEAPONS[weapon]
+	if count < 1 or count > w.pellets:
 		return false
 	var t: Dictionary = soldiers.get(target, vehicles.get(target, {}))
-	if t.is_empty() or not t.alive or _origin(src).distance_to(t.pos) > Catalog.WEAPONS[weapon].range + 12.0:
+	if t.is_empty() or not t.alive or _origin(src).distance_to(t.pos) > w.range + (4.0 if w.kind != "ray" else 12.0):
 		return false
-	if not _rate_ok(src, weapon):
+	if not _rate_ok(src, weapon, count):
 		return false
-	var dmg: float = Catalog.WEAPONS[weapon].dmg
+	var at: Vector3 = t.pos
+	var dmg := Ballistics.damage(w, _origin(src).distance_to(at), zone if target < Catalog.VEHICLE_ID_BASE else 0) * count
 	if target >= Catalog.VEHICLE_ID_BASE:
 		dmg *= Catalog.VEHICLES[t.type].armor
-	return _damage(target, dmg, src, weapon)
+	var ok := _damage(target, dmg, src, weapon)
+	if ok and w.has("slow") and target < Catalog.VEHICLE_ID_BASE:
+		_emit("slow", [target, w.slow])
+	if ok and w.kind == "arc":
+		_chain(src, weapon, target, at)
+	return ok
+
+## El arco salta a los dos enemigos más cercanos al primero, con la mitad del daño.
+func _chain(src: int, weapon: String, first: int, at: Vector3) -> void:
+	var near := []
+	for id in soldiers:
+		var o: Dictionary = soldiers[id]
+		if id != first and o.alive and o.seat == 0 and o.team != soldiers[src].team and o.pos.distance_to(at) < 9.0:
+			near.append([o.pos.distance_to(at), id])
+	near.sort()
+	for n in near.slice(0, 2):
+		_emit("arc", [at, soldiers[n[1]].pos, weapon])
+		_damage(n[1], Catalog.WEAPONS[weapon].dmg * 0.5, src, weapon)
+
+func _shots(src: int, weapon: String) -> int:
+	return _rate.get("%d:%s:launch" % [src, weapon], {"shots": 0}).shots
+
+## Sol Verde: descargas a quien está cerca de la esfera mientras vuela.
+func request_zap(peer: int, src: int, weapon: String, target: int, orb: Vector3) -> bool:
+	var s: Dictionary = soldiers.get(src, {})
+	var t: Dictionary = soldiers.get(target, {})
+	var w: Dictionary = Catalog.WEAPONS.get(weapon, {})
+	if s.is_empty() or s.owner != peer or t.is_empty() or not t.alive or t.seat != 0 or over or not w.has("aura") or not orb.is_finite():
+		return false
+	if _shots(src, weapon) <= 0 or t.pos.distance_to(orb) > w.aura + 4.0:
+		return false
+	var k := "%d:zap:%d" % [src, target]
+	if clock - _rate.get(k, {"t": -9.0}).t < 0.4:
+		return false
+	_rate[k] = {"t": clock}
+	_emit("arc", [orb, t.pos, weapon])
+	return _damage(target, 30.0, src, weapon)
+
+func request_hole(peer: int, src: int, weapon: String, pos: Vector3) -> bool:
+	var s: Dictionary = soldiers.get(src, {})
+	var w: Dictionary = Catalog.WEAPONS.get(weapon, {})
+	if s.is_empty() or s.owner != peer or over or not w.has("hold") or not pos.is_finite() or _shots(src, weapon) <= 0:
+		return false
+	var k := "%d:singularity" % src # una singularidad por disparo
+	if clock - _rate.get(k, {"t": -9.0}).t < w.hold:
+		return false
+	_rate[k] = {"t": clock}
+	_emit("hole", [pos, w.radius * 1.6, w.hold])
+	return true
 
 func request_explosion(peer: int, src: int, weapon: String, pos: Vector3) -> bool:
 	# el proyectil puede llegar después de morir o bajarse: se exige dueño, no estar vivo
@@ -261,7 +323,7 @@ func request_explosion(peer: int, src: int, weapon: String, pos: Vector3) -> boo
 	if _rate[key].shots <= 0 or _rate[key].from.distance_to(pos) > w.range + 40.0:
 		return false
 	_rate[key].shots -= 1
-	_emit("boom", [pos, w.radius])
+	_emit("boom", [pos, w.radius, weapon])
 	for id in soldiers.keys() + vehicles.keys():
 		var t: Dictionary = soldiers.get(id, vehicles.get(id, {}))
 		if not t.alive or (id < Catalog.VEHICLE_ID_BASE and t.seat != 0 and not Catalog.VEHICLES[vehicles[t.seat].type].remote):

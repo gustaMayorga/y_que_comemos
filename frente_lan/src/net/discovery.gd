@@ -6,7 +6,7 @@ extends Node
 
 const PORT := 47800
 const PORTS := 8 # varias instancias en una misma máquina (pruebas)
-const PROTO := 1
+const PROTO := 2 ## subir al cambiar reglas o mensajes: versiones distintas no se mezclan
 const TIMEOUT_MS := 4000
 const SKIP_IFACES: Array[String] = ["rmnet", "pdp_ip", "ccmni", "tun", "utun", "ipsec", "docker", "veth"]
 

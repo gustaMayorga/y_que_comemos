@@ -7,4 +7,4 @@
 - REQ-006-3 [auto] Pista y vehículos sin obstáculos; siempre hay camino entre bases.
 - REQ-006-4 [auto] Se puede jugar solo contra bots en los dos.
 - REQ-006-5 [pendiente] Relieve del terreno.
-- REQ-006-6 [pendiente] Modelos y texturas de calidad superior, con licencia libre.
+- REQ-006-6 [manual] Modelos y texturas de calidad superior, con licencia libre (detalle en 010).

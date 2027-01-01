@@ -57,7 +57,11 @@ func _early_event(n: String, _a: Array) -> void:
 
 func _apply_quality() -> void:
 	if world and world.env:
-		quality.apply(get_viewport(), world.env, world.sun)
+		_use_quality()
+
+func _use_quality() -> void:
+	quality.apply(get_viewport(), world.env, world.sun)
+	world.fx.rich = quality.tier >= 2
 
 func _process(dt: float) -> void:
 	_life += dt
@@ -65,10 +69,10 @@ func _process(dt: float) -> void:
 	if _sec >= 1.0:
 		_sec = 0.0
 		if world and world.env and not opts.has("tier") and quality.step(Engine.get_frames_per_second(), minf(60.0, maxf(30.0, DisplayServer.screen_get_refresh_rate()))):
-			quality.apply(get_viewport(), world.env, world.sun)
+			_use_quality()
 	if opts.has("shots"): # sin GPU, dibujar solo cerca de cada captura acelera la prueba
 		var next := float(opts.get("shot_from", 6)) + _shot_i * float(opts.get("shot_every", 3))
-		RenderingServer.render_loop_enabled = _life > next - 0.6 and _life < next + 1.0
+		RenderingServer.render_loop_enabled = _life > next - 0.25 and _shot_i < int(opts.shots)
 	if opts.has("shots") and _life > float(opts.get("shot_from", 6)) + _shot_i * float(opts.get("shot_every", 3)) and _shot_i < int(opts.shots):
 		get_viewport().get_texture().get_image().save_png("%s_%d.png" % [opts.shot_path, _shot_i])
 		_shot_i += 1
@@ -76,7 +80,19 @@ func _process(dt: float) -> void:
 		opts.erase("quit")
 		_report()
 		# margen: si el anfitrión cerrara primero, los demás informarían una caída
-		get_tree().create_timer(3.0).timeout.connect(get_tree().quit)
+		get_tree().create_timer(3.0).timeout.connect(_close)
+
+## Cierre ordenado: primero se callan los sonidos y se libera el mundo.
+func _close() -> void:
+	opts.erase("pilot")
+	if world:
+		hud.queue_free()
+		world.queue_free()
+		world = null
+		hud = null
+	for _i in 12: # el audio suelta sus flujos en su propio hilo
+		await get_tree().process_frame
+	get_tree().quit()
 
 func _physics_process(dt: float) -> void:
 	if opts.has("pilot") and world and world.me and world.me.alive: # el jugador local lo maneja un bot (pruebas)

@@ -52,3 +52,5 @@ func apply(vp: Viewport, env: Environment, sun: DirectionalLight3D) -> void:
 	sun.directional_shadow_max_distance = [0.0, 45.0, 80.0, 130.0][tier]
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if tier >= 2 else DirectionalLight3D.SHADOW_ORTHOGONAL
 	env.glow_enabled = tier >= 2
+	if vp.is_inside_tree():
+		vp.get_tree().call_group("detalle", "set_visible", tier >= 1)

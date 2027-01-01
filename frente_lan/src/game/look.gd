@@ -39,6 +39,78 @@ static func surface(c: Color, scale: float, rough: float, metal := 0.0, bump := 
 	_mats[k] = m
 	return m
 
+## Material fotográfico de assets/env. tiles = repeticiones por metro.
+static func photo(name: String, tiles: float, tint := Color.WHITE, bump := 1.0, metal := 0.0, grime := 0.45, kind := "surface", puddles := 0.0) -> ShaderMaterial:
+	var k := "p%s|%s|%s|%s" % [name, tiles, tint.to_html(), kind]
+	if not _mats.has(k):
+		var m := ShaderMaterial.new()
+		m.shader = load("res://assets/shaders/%s.gdshader" % kind)
+		m.set_shader_parameter("albedo_tex", load("res://assets/env/%s_d.jpg" % name))
+		m.set_shader_parameter("normal_tex", load("res://assets/env/%s_n.jpg" % name))
+		m.set_shader_parameter("orm_tex", load("res://assets/env/%s_o.jpg" % name))
+		m.set_shader_parameter("macro_tex", _noise_raw())
+		m.set_shader_parameter("tiles", tiles)
+		m.set_shader_parameter("tint", tint)
+		m.set_shader_parameter("bump", bump)
+		if kind == "ground":
+			m.set_shader_parameter("puddles", puddles)
+		else:
+			m.set_shader_parameter("metal", metal)
+			m.set_shader_parameter("grime", grime)
+		_mats[k] = m
+	return _mats[k]
+
+## Camuflaje de tres tonos pegado a la pieza (no se corre al moverse).
+static func camo(a: Color, b: Color, c: Color) -> StandardMaterial3D:
+	var k := "camo" + a.to_html() + b.to_html()
+	if not _mats.has(k):
+		var t: NoiseTexture2D = _noise(false).duplicate()
+		t.noise = t.noise.duplicate()
+		t.noise.fractal_octaves = 3
+		t.noise.frequency = 0.011
+		var g := Gradient.new()
+		g.interpolation_mode = Gradient.GRADIENT_INTERPOLATE_CONSTANT
+		g.offsets = PackedFloat32Array([0.0, 0.40, 0.62])
+		g.colors = PackedColorArray([b, a, c])
+		t.color_ramp = g
+		var m := StandardMaterial3D.new()
+		m.albedo_texture = t
+		m.uv1_triplanar = true
+		m.uv1_scale = Vector3.ONE * 0.28
+		m.roughness = 0.72
+		m.metallic_specular = 0.35
+		m.normal_enabled = true
+		m.normal_texture = _noise(true)
+		m.normal_scale = 0.12
+		_mats[k] = m
+	return _mats[k]
+
+static func _noise_raw() -> NoiseTexture2D:
+	if not _mats.has("macro"):
+		var t: NoiseTexture2D = _noise(false).duplicate()
+		t.color_ramp = null
+		t.noise = t.noise.duplicate()
+		t.noise.seed = 9
+		_mats["macro"] = t
+	return _mats["macro"]
+
+## Metal o polímero con desgaste: rugosidad irregular y rayas finas.
+static func worn(c: Color, rough: float, metal: float) -> StandardMaterial3D:
+	var k := "w%s|%s|%s" % [c.to_html(), rough, metal]
+	if not _mats.has(k):
+		var m := StandardMaterial3D.new()
+		m.albedo_color = c * 1.25
+		m.albedo_color.a = 1.0
+		m.albedo_texture = _noise(false)
+		m.roughness = rough * 1.1
+		m.roughness_texture = _noise(false)
+		m.metallic = metal
+		m.normal_enabled = true
+		m.normal_texture = _noise(true)
+		m.normal_scale = 0.18
+		_mats[k] = m
+	return _mats[k]
+
 static func _noise(normal: bool) -> NoiseTexture2D:
 	var k := "noise%s" % normal
 	if not _mats.has(k):
@@ -104,28 +176,8 @@ static func part(parent: Node3D, mesh: Mesh, m: Material, pos := Vector3.ZERO, r
 static func team_color(t: int) -> Color:
 	return Color(0.20, 0.48, 0.85) if t == 0 else Color(0.90, 0.45, 0.12)
 
-## Arma con silueta propia según tipo.
-static func weapon(key: String) -> Node3D:
-	var n := Node3D.new()
-	var dark := mat(Color(0.09, 0.10, 0.11), 0.4, 0.7)
-	var grip := mat(Color(0.24, 0.20, 0.14), 0.8)
-	var spec: Array = {"rifle": [0.62, 0.30, true], "smg": [0.40, 0.18, true], "shotgun": [0.66, 0.36, false],
-		"sniper": [0.80, 0.50, true], "pistol": [0.20, 0.06, false], "rocket": [0.0, 0.0, false]}.get(key, [0.5, 0.3, false])
-	if key == "rocket":
-		part(n, cyl(0.06, 0.06, 1.1), mat(Color(0.25, 0.30, 0.18)), Vector3(0, 0.03, -0.2), Vector3(90, 0, 0))
-		part(n, cyl(0.0, 0.085, 0.25), mat(Color(0.35, 0.15, 0.1)), Vector3(0, 0.03, -0.85), Vector3(-90, 0, 0))
-		part(n, box(Vector3(0.04, 0.14, 0.05)), dark, Vector3(0, -0.08, -0.1))
-		return n
-	part(n, box(Vector3(0.055, 0.085, spec[0])), dark, Vector3(0, 0, -spec[0] * 0.3))
-	part(n, cyl(0.014, 0.014, spec[1]), dark, Vector3(0, 0.015, -spec[0] * 0.8 - spec[1] * 0.5), Vector3(90, 0, 0))
-	part(n, box(Vector3(0.045, 0.13, 0.05)), grip, Vector3(0, -0.09, 0.02), Vector3(-15, 0, 0))
-	if key != "pistol":
-		part(n, box(Vector3(0.045, 0.10, 0.22)), grip, Vector3(0, -0.02, 0.19))
-		part(n, box(Vector3(0.06, 0.06, 0.24)), grip, Vector3(0, -0.01, -spec[0] * 0.62))
-	if spec[2]:
-		part(n, box(Vector3(0.035, 0.19, 0.07)), dark, Vector3(0, -0.13, -0.14), Vector3(12, 0, 0))
-	if key == "sniper":
-		part(n, cyl(0.03, 0.03, 0.28), dark, Vector3(0, 0.085, -0.15), Vector3(90, 0, 0))
-	else:
-		part(n, box(Vector3(0.02, 0.03, 0.03)), dark, Vector3(0, 0.06, -spec[0] * 0.5))
-	return n
+static func loop(k: String) -> AudioStream:
+	var w: AudioStreamWAV = Fx.stream(k)
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_end = int(w.get_length() * w.mix_rate)
+	return w

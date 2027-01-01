@@ -29,6 +29,7 @@ var _to := Vector3.ZERO
 var _rot_to := Vector3.ZERO
 var _k := 1.0
 var _ram_cd := 0.0
+var _motor: AudioStreamPlayer3D
 
 func setup(w: Node, a: Array) -> void:
 	world = w
@@ -188,13 +189,30 @@ func _ram() -> void:
 			var l := global_transform.affine_inverse() * o.position
 			if absf(l.x) < spec.size.x / 2 + 0.5 and absf(l.z) < spec.size.z / 2 + 0.7 and absf(l.y) < 2.5:
 				_ram_cd = 0.3
-				Net.ask("hit", [driver, "ram", o.id])
+				Net.ask("hit", [driver, "ram", o.id, 0, 1])
 				return
+
+func _motor_sound() -> void:
+	if driver == 0 or not alive:
+		if _motor and _motor.playing:
+			_motor.stop()
+		return
+	if _motor == null:
+		_motor = AudioStreamPlayer3D.new()
+		_motor.stream = Look.loop({"heli": "rotor", "plane": "prop", "drone": "drone"}.get(type, "engine"))
+		_motor.unit_size = {"drone": 4.0, "buggy": 7.0}.get(type, 13.0)
+		_motor.max_distance = 300.0
+		_motor.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_PHYSICS_STEP
+		add_child(_motor)
+	_motor.pitch_scale = (0.75 if type == "tank" else 1.0) * (0.75 + clampf(absf(speed) / spec.speed, 0, 1) * 0.75)
+	if not _motor.playing:
+		_motor.play()
 
 func muzzle() -> Vector3:
 	return barrel.global_position if barrel else global_position + Vector3.UP
 
 func _process(dt: float) -> void:
+	_motor_sound()
 	if not visible:
 		return
 	if turret:
